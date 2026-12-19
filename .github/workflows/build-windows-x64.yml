@@ -18,7 +18,7 @@ jobs:
         shell: pwsh
     env:
       APPX_PACKAGE_DIR: ${{ github.workspace }}\artifacts\AppxPackages\
-      CERT_PATH: ${{ runner.temp }}\FilesApp_SelfSigned.pfx
+      CERT_PATH: ${{ github.workspace }}\FilesApp_SelfSigned.pfx
     steps:
       - uses: actions/checkout@v6
       - uses: microsoft/setup-msbuild@v3

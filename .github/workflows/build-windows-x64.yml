@@ -1,0 +1,60 @@
+name: Build Windows x64 package
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-windows-x64.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      APPX_PACKAGE_DIR: ${{ github.workspace }}\artifacts\AppxPackages\
+      CERT_PATH: ${{ runner.temp }}\FilesApp_SelfSigned.pfx
+    steps:
+      - uses: actions/checkout@v6
+      - uses: microsoft/setup-msbuild@v3
+      - uses: NuGet/setup-nuget@v3
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore solution
+        run: |
+          msbuild Files.slnx -t:Restore -p:Platform=x64 -p:Configuration=Release -p:PublishReadyToRun=true -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build launcher
+        run: |
+          nuget restore src\Files.App.Launcher\Files.App.Launcher.vcxproj -SolutionDirectory . -Verbosity quiet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild src\Files.App.Launcher\Files.App.Launcher.vcxproj -t:Build -p:Platform=x64 -p:Configuration=Release -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create temporary signing certificate
+        run: |
+          ./.github/scripts/Generate-SelfCertPfx.ps1 -Destination $env:CERT_PATH
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          Get-PfxCertificate -FilePath $env:CERT_PATH | Export-Certificate -FilePath artifacts\Files-Dev-x64.cer | Out-Null
+      - name: Build and package Files
+        run: |
+          msbuild src\Files.App\Files.App.csproj -t:Build -p:Configuration=Release -p:Platform=x64 -p:AppxBundlePlatforms=x64 -p:AppxBundle=Always -p:GenerateAppxPackageOnBuild=true -p:GenerateTestArtifacts=true -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxPackageDir=$env:APPX_PACKAGE_DIR -p:AppxPackageSigningEnabled=true -p:PackageCertificateKeyFile=$env:CERT_PATH -p:PackageCertificatePassword="" -p:PackageCertificateThumbprint="" -v:quiet -clp:ErrorsOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify package and record build
+        run: |
+          $packages = @(Get-ChildItem $env:APPX_PACKAGE_DIR -Recurse -Include *.msixbundle,*.msix | Where-Object { $_.DirectoryName -notmatch "\\Dependencies\\" })
+          if ($packages.Count -eq 0) { throw "No installable Windows package was produced." }
+          $packages | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String | Set-Content artifacts\SHA256.txt
+          "Self-built Files Dev for Windows x64. Source: $env:GITHUB_REPOSITORY commit $env:GITHUB_SHA. This package is signed with a build-specific self-signed certificate, not the official Files publisher certificate. Extract the ZIP before installing. Files requires its MSIX package and dependencies; Files.exe alone is not portable. The private signing key is not included." | Set-Content artifacts\BUILD-INFO.txt
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: Files-Dev-Windows-x64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
